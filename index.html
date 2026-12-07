@@ -335,11 +335,28 @@ function savingMove(list){
   return tot(list.filter(function(x){return x.to==='savings'&&x.from!=='savings';}))-
          tot(list.filter(function(x){return x.from==='savings'&&x.to!=='savings';}));
 }
+function allFlows(){var r=[];S.debts.forEach(function(d){(d.flows||[]).forEach(function(f){r.push(f);});});return r;}
+function addFlows(d,date,amt,wal,sign){
+  if(!wal||wal==='none'||!(amt>0))return;
+  if(wal==='auto'&&sign>0)wal='bank';
+  var parts=(wal==='auto')?payParts(amt):[{w:wal,a:amt}];
+  d.flows=d.flows||[];
+  parts.forEach(function(p){d.flows.push({id:uid(),date:date,amount:sign*p.a,wallet:p.w});});
+}
+function dWalField(){
+  return '<label for="dwal">'+(selDebt==='owe'?'টাকাটা হাতে পেয়েছেন, কোন ওয়ালেটে ঢুকবে':'টাকাটা দিয়েছেন, কোথা থেকে কাটবে')+'</label>'+dWalSel('dwal',selDebt,true,selDebt==='owe'?lastWal:'auto')+'<p class="hint">পুরনো হিসাব লিখে রাখছেন, টাকা এখন লেনদেন হচ্ছে না? তাহলে "ওয়ালেটে ধরবেন না" বাছুন।</p>';
+}
+function dWalSel(name,kind,isNew,def){
+  var o='<option value="none"'+(def==='none'?' selected':'')+'>ওয়ালেটে ধরবেন না</option>';
+  var auto=(kind==='owe'&&!isNew)||(kind==='recv'&&isNew);
+  if(auto)o='<option value="auto"'+(def==='auto'?' selected':'')+'>মোট ব্যালেন্স থেকে</option>'+o;
+  return '<select class="txt" name="wal" id="'+name+'" aria-label="কোন ওয়ালেট">'+WAL.map(function(w){return '<option value="'+w.id+'"'+(w.id===def?' selected':'')+'>'+w.n+'</option>';}).join('')+o+'</select>';
+}
 function balBefore(pre){
   var lim=pStart(pre);
   function b(l){return tot(l.filter(function(e){return e.date<lim;}));}
   var tr=S.transfers.filter(function(x){return x.date<lim;});
-  return b(S.income)-b(S.expenses)-b(S.savings.filter(function(x){return (x.wallet||'cash')!=='savings';}))+savingMove(tr);
+  return b(S.income)-b(S.expenses)-b(S.savings.filter(function(x){return (x.wallet||'cash')!=='savings';}))+savingMove(tr)+tot(allFlows().filter(function(e){return e.date<lim;}));
 }
 function carryFor(pre){
   var d=(S.settings.carryDec||{})[pre];
@@ -350,7 +367,8 @@ function carryFor(pre){
 function monthFigures(pre){
   var i=tot(inRange(S.income,pre)),e=tot(inRange(S.expenses,pre));
   var s=tot(inRange(S.savings,pre).filter(function(x){return (x.wallet||'cash')!=='savings';}))+savingMove(inRange(S.transfers,pre)),c=carryFor(pre);
-  return {inc:i,exp:e,sav:s,carry:c,left:c+i-e-s};
+  var dbt=tot(inRange(allFlows(),pre));
+  return {inc:i,exp:e,sav:s,carry:c,dbt:dbt,left:c+i-e-s+dbt};
 }
 function walBal(w){
   var b=S.wallets[w]||0;
@@ -362,6 +380,7 @@ function walBal(w){
     if(w==='savings'&&source!=='savings')b+=x.amount;
   });
   S.transfers.forEach(function(x){if(x.from===w)b-=x.amount;if(x.to===w)b+=x.amount;});
+  allFlows().forEach(function(x){if(x.wallet===w)b+=x.amount;});
   return b;
 }
 function goalSaved(id){return tot(S.savings.filter(function(s){return s.goalId===id;}));}
@@ -373,15 +392,33 @@ function fxDone(f){return (+f.done0||0)+logCount(f);}
 function fxComplete(f){return +f.total>0&&fxDone(f)>=+f.total;}
 function fxLive(f){return f.active&&!fxComplete(f);}
 function fxM(f){return {amount:isWeekly(f)?Math.round(f.amount*52/12):f.amount};}
+function fxWalSelect(id,def){
+  return '<select class="txt" id="'+id+'" aria-label="কোথা থেকে যাবে"><option value="auto"'+(def==='auto'?' selected':'')+'>মোট ব্যালেন্স থেকে (নিজে ভাগ হবে)</option>'+WAL.map(function(w){return '<option value="'+w.id+'"'+(w.id===def?' selected':'')+'>শুধু '+w.n+' থেকে</option>';}).join('')+'</select>';
+}
+function fxWalName(w){return w==='auto'?'মোট ব্যালেন্স থেকে':walName(w);}
+function payParts(amount){
+  var order=['bank','cash','bkash'],parts=[],left=amount;
+  order.forEach(function(w){
+    if(left<=0)return;
+    var b=Math.floor(walBal(w));if(b<=0)return;
+    var take=Math.min(b,left);parts.push({w:w,a:take});left-=take;
+  });
+  if(left>0){if(parts.length)parts[0].a+=left;else parts.push({w:'bank',a:left});}
+  return parts;
+}
 function runFixed(){
   var tk=todayKey(),n=new Date(),ty=n.getFullYear(),tm=n.getMonth(),made=0;
   S.fixed.forEach(function(f){
     if(!f.active)return;
     function mk(dk,lk){
       S.fixedLog[lk]=1;
-      var ex={id:uid(),date:dk,amount:f.amount,cat:f.cat,note:f.name,t:dateToT(dk),wallet:f.wallet||'bank',fixedId:f.id,auto:true};
-      if(f.sample)ex.sample=true;
-      S.expenses.push(ex);made++;
+      var parts=(f.wallet==='auto')?payParts(f.amount):[{w:f.wallet||'bank',a:f.amount}];
+      parts.forEach(function(pt){
+        var ex={id:uid(),date:dk,amount:pt.a,cat:f.cat,note:f.name,t:dateToT(dk),wallet:pt.w,fixedId:f.id,auto:true};
+        if(f.sample)ex.sample=true;
+        S.expenses.push(ex);
+      });
+      made++;
     }
     var guard=0;
     if(isWeekly(f)){
@@ -728,7 +765,7 @@ function openEditOther(kind,id){
       '<div class="amtrow"><span>৳</span><input id="eamt" inputmode="decimal" value="'+nfPlain.format(o.amount)+'" aria-label="টাকা"></div>'+
       (isWeekly(o)?'<div class="field"><label for="efwd">কোন বার</label>'+wdSelect('efwd',+o.wd)+'</div>':'<div class="field"><label for="efday">মাসের কত তারিখে</label><input class="txt" id="efday" inputmode="numeric" value="'+nfPlain.format(o.day)+'"></div>')+
       '<div class="two"><div class="field"><label for="ecat">খাত</label><select class="txt" id="ecat">'+allCats().map(function(c){return '<option value="'+c.id+'"'+(c.id===o.cat?' selected':'')+'>'+c.n+'</option>';}).join('')+'</select></div>'+
-      '<div class="field"><label for="ewl">ওয়ালেট</label><select class="txt" id="ewl">'+walOpts(o.wallet||'bank')+'</select></div></div>'+
+      '<div class="field"><label for="ewl">কোথা থেকে যাবে</label>'+fxWalSelect('ewl',o.wallet||'bank').replace('aria-label="কোথা থেকে যাবে"','')+'</div></div>'+
       '<div class="two"><div class="field"><label for="eftot">মোট কিস্তি (ফাঁকা = সীমাহীন)</label><input class="txt" id="eftot" inputmode="numeric" value="'+(o.total?nfPlain.format(o.total):'')+'"></div>'+
       '<div class="field"><label for="efdone">আগে দেওয়া (অ্যাপের বাইরে)</label><input class="txt" id="efdone" inputmode="numeric" value="'+(o.done0?nfPlain.format(o.done0):'')+'"></div></div>'+
       '<p class="hint">নতুন টাকা বা তারিখ শুধু এরপর থেকে লাগবে। আগে যোগ হওয়া খরচ বদলাবে না।</p>'+editTail();
@@ -736,7 +773,8 @@ function openEditOther(kind,id){
     h='<h2>হিসাব সম্পাদনা</h2><div class="field"><label for="edp">কার সাথে</label><input class="txt" id="edp" maxlength="40" value="'+esc(o.person)+'"></div>'+
       '<div class="two"><div class="field"><label for="eamt">মোট টাকা (৳)</label><input class="txt" id="eamt" inputmode="decimal" value="'+nfPlain.format(o.amount)+'"></div>'+
       '<div class="field"><label for="edpaid">এ পর্যন্ত '+(o.kind==='owe'?'শোধ':'আদায়')+' (৳)</label><input class="txt" id="edpaid" inputmode="decimal" value="'+nfPlain.format(o.paid||0)+'"></div></div>'+
-      '<div class="field"><label for="enote">বিবরণ</label><input class="txt" id="enote" maxlength="60" value="'+esc(o.note||'')+'"></div>'+editTail();
+      '<div class="field"><label for="enote">বিবরণ</label><input class="txt" id="enote" maxlength="60" value="'+esc(o.note||'')+'"></div>'+
+      '<p class="hint">এখানে শোধ বা আদায়ের অঙ্ক বদলালে ওয়ালেটের টাকা বদলায় না। ওয়ালেটে হিসাব করতে কার্ডের নিচের ঘর ব্যবহার করুন।</p>'+editTail();
   }
   document.getElementById('editForm').innerHTML=h;
   document.getElementById('editSheet').hidden=false;
@@ -1217,26 +1255,33 @@ function wdSelect(id,def){return '<select class="txt" id="'+id+'">'+WDN.map(func
 function vFixed(){
   var act=S.fixed.filter(fxLive);
   var h=head('নির্ধারিত খরচ',true);
-  h+='<section class="hero"><div><div class="lbl">মাসে মোট নির্ধারিত খরচ</div><div class="big num">'+taka(tot(act.map(fxM)))+'</div></div>'+
+  h+='<section class="hero"><div><div class="lbl">মাসে মোট কিস্তি ও নির্ধারিত খরচ ('+nf.format(act.length)+'টি চালু)</div><div class="big num">'+taka(tot(act.map(fxM)))+'</div></div>'+
      '<p class="st">তারিখ এলে খরচ নিজে থেকে হিসাবে যোগ হয়ে যায়। এটা ব্যাংক থেকে আসল টাকা কাটে না, শুধু আপনার হিসাবের খাতায় লেখে। সাপ্তাহিক খরচ মাসে গড়ে ৪.৩৩ বার ধরে হিসাব হয়।</p></section>';
-  h+='<form class="card" id="fixForm" autocomplete="off"><h2>নতুন নির্ধারিত খরচ</h2>'+
+  h+='<form class="card" id="fixForm" autocomplete="off"><h2>নতুন কিস্তি বা নির্ধারিত খরচ যোগ করুন</h2><p class="hint">যতগুলো খুশি যোগ করতে পারবেন: মাসিক ১, ২, ৩… আর সাপ্তাহিকও আলাদা করে। প্রতিটার টাকা, তারিখ বা বার আলাদা হবে। একটা যোগ করার পর ফর্ম ফাঁকা হয়ে যাবে, আরেকটা যোগ করুন।</p>'+
      '<div class="field"><label for="fname">নাম</label><input class="txt" id="fname" maxlength="40" placeholder="যেমন বাসাভাড়া, কিস্তি, সাপ্তাহিক বাজার"></div>'+
      '<div class="two"><div class="field"><label for="famt">টাকা (৳)</label><input class="txt" id="famt" inputmode="decimal" placeholder="০"></div>'+
      '<div class="field"><label for="ffreq">কতবার</label><select class="txt" id="ffreq"><option value="m">প্রতি মাসে</option><option value="w">প্রতি সপ্তাহে</option></select></div></div>'+
      '<div class="two"><div class="field"><label for="fday">মাসিক হলে কত তারিখে</label><input class="txt" id="fday" inputmode="numeric" placeholder="১ থেকে ৩১"></div>'+
      '<div class="field"><label for="fwd">সাপ্তাহিক হলে কোন বার</label>'+wdSelect('fwd',5)+'</div></div>'+
-     '<div class="two"><div class="field"><label for="fcat">খাত</label>'+catSelect('fcat').replace('<option value="tea">','<option value="home" selected>বাসা ও পরিবার</option><option value="tea">')+'</div>'+
-     '<div class="field"><label for="fwal">কোথা থেকে যাবে</label>'+walSelect('fwal')+'</div></div>'+
+     '<div class="two"><div class="field"><label for="fcat">খাত</label>'+catSelect('fcat').replace('<option value="loan">','<option value="loan" selected>')+'</div>'+
+     '<div class="field"><label for="fwal">কোথা থেকে যাবে</label>'+fxWalSelect('fwal','auto')+'</div></div>'+
      '<div class="two"><div class="field"><label for="ftotal">মোট কিস্তি কয়টি (ঐচ্ছিক)</label><input class="txt" id="ftotal" inputmode="numeric" placeholder="যেমন ১২, ফাঁকা = চলতেই থাকবে"></div>'+
      '<div class="field"><label for="fdone">আগে কয়টি দেওয়া হয়ে গেছে</label><input class="txt" id="fdone" inputmode="numeric" placeholder="০"></div></div>'+
      '<div class="hint" id="fixErr" role="alert"></div><button class="primary" type="submit">যোগ করুন</button></form>';
   if(S.fixed.length){
-    h+='<section class="card"><h2>তালিকা</h2><ul class="list">'+S.fixed.map(function(f){
+    var mon=S.fixed.filter(function(f){return !isWeekly(f);}),wk=S.fixed.filter(isWeekly);
+    function fxRow(f,n){
       var c=catById(f.cat),comp=fxComplete(f);
-      return '<li class="row" style="flex-direction:column;align-items:stretch;gap:6px"><div style="display:flex;align-items:center;gap:12px"><span class="dot" style="background:var('+c.v+')"></span><div class="rmain"><div class="rtitle">'+esc(f.name)+'</div><div class="rsub">'+fxInfo(f)+' · '+c.n+(comp?' · শেষ':(f.active?'':' · বন্ধ'))+(f.sample?' · নমুনা':'')+'</div></div>'+
+      return '<li class="row" style="flex-direction:column;align-items:stretch;gap:6px"><div style="display:flex;align-items:center;gap:12px"><span class="dot" style="background:var('+c.v+')"></span><div class="rmain"><div class="rtitle">'+nf.format(n)+'. '+esc(f.name)+'</div><div class="rsub">'+fxInfo(f)+' · '+c.n+' · '+fxWalName(f.wallet||'bank')+(comp?' · শেষ':(f.active?'':' · বন্ধ'))+(f.sample?' · নমুনা':'')+'</div></div>'+
         '<div class="ramt num">'+taka(f.amount)+'</div></div>'+fxProgress(f)+
         '<div class="inl" style="justify-content:flex-end">'+(comp?'':'<button class="x" data-act="fx-toggle" data-id="'+f.id+'">'+(f.active?'বন্ধ করুন':'চালু করুন')+'</button>')+'<button class="x" data-act="edit-fix" data-id="'+f.id+'">সম্পাদনা</button>'+delBtn('fixed',f.id,f.name)+'</div></li>';
-    }).join('')+'</ul></section>';
+    }
+    function grp(t,arr){
+      if(!arr.length)return '';
+      var sum=tot(arr.filter(fxLive).map(fxM));
+      return '<section class="card"><div class="mhead"><h2>'+t+' ('+nf.format(arr.length)+'টি)</h2><span class="num">মাসে '+taka(sum)+'</span></div><ul class="list">'+arr.map(function(f,i){return fxRow(f,i+1);}).join('')+'</ul></section>';
+    }
+    h+=grp('মাসিক কিস্তি ও খরচ',mon)+grp('সাপ্তাহিক কিস্তি ও খরচ',wk);
   }
   return h;
 }
@@ -1305,12 +1350,13 @@ function vDebts(){
      '<div class="two"><div class="field"><label for="dperson">কার সাথে</label><input class="txt" id="dperson" maxlength="40"></div>'+
      '<div class="field"><label for="damt">কত টাকা (৳)</label><input class="txt" id="damt" inputmode="decimal" placeholder="০"></div></div>'+
      '<input class="txt" id="dnote" maxlength="60" placeholder="বিবরণ (ঐচ্ছিক)" aria-label="বিবরণ">'+
+     '<div class="field" id="dwalField">'+dWalField()+'</div>'+
      '<div class="hint" id="debtErr" role="alert"></div><button class="primary" type="submit">যোগ করুন</button></form>';
   function card(d){
     var left=d.amount-d.paid,done=left<=0;
     return '<li class="row" style="flex-direction:column;align-items:stretch;gap:8px"><div style="display:flex;gap:12px;align-items:center"><div class="rmain"><div class="rtitle">'+esc(d.person)+'</div><div class="rsub">'+(d.note?esc(d.note)+' · ':'')+'মোট '+taka(d.amount)+', '+(d.kind==='owe'?'শোধ':'আদায়')+' '+taka(d.paid)+(d.sample?' · নমুনা':'')+'</div></div>'+
       (done?'<span class="pill ok">শেষ</span>':'<div class="ramt num">'+taka(left)+'</div>')+'<button class="x" data-act="edit-debt" data-id="'+d.id+'">সম্পাদনা</button>'+delBtn('debts',d.id,d.person)+'</div>'+
-      (done?'':'<form class="debtPay inl" data-id="'+d.id+'" autocomplete="off"><input class="txt" name="amt" inputmode="decimal" placeholder="'+(d.kind==='owe'?'কত শোধ করলেন':'কত ফেরত পেলেন')+'" aria-label="পরিমাণ"><button class="ghost small" type="submit">যোগ করুন</button></form>')+'</li>';
+      (done?'':'<form class="debtPay inl" data-id="'+d.id+'" autocomplete="off"><input class="txt" name="amt" inputmode="decimal" placeholder="'+(d.kind==='owe'?'কত শোধ করলেন':'কত ফেরত পেলেন')+'" aria-label="পরিমাণ">'+dWalSel('',d.kind,false,d.kind==='owe'?'auto':lastWal).replace(' id=""','')+'<button class="ghost small" type="submit">'+(d.kind==='owe'?'শোধ করুন':'পেয়েছি')+'</button></form>')+'</li>';
   }
   if(owe.length)h+='<section class="card"><h2>আমি দেব</h2><ul class="list">'+owe.map(card).join('')+'</ul></section>';
   if(recv.length)h+='<section class="card"><h2>আমি পাব</h2><ul class="list">'+recv.map(card).join('')+'</ul></section>';
@@ -1442,7 +1488,7 @@ document.addEventListener('click',function(ev){
   if(el.hasAttribute('data-view')){view=el.getAttribute('data-view');if(view==='all'){mRef=pRef(curPre());allQ='';allKind='all';}confirmClear=false;openDay=null;selDay=null;render(true);return;}
   if(el.hasAttribute('data-cat')){selCat=el.getAttribute('data-cat');document.querySelectorAll('[data-cat]').forEach(function(c){c.setAttribute('aria-pressed',c.getAttribute('data-cat')===selCat);});return;}
   if(el.hasAttribute('data-src')){selSrc=el.getAttribute('data-src');document.querySelectorAll('[data-src]').forEach(function(c){c.setAttribute('aria-pressed',c.getAttribute('data-src')===selSrc);});return;}
-  if(el.hasAttribute('data-dk')){selDebt=el.getAttribute('data-dk');document.querySelectorAll('[data-dk]').forEach(function(c){c.setAttribute('aria-pressed',c.getAttribute('data-dk')===selDebt);});return;}
+  if(el.hasAttribute('data-dk')){selDebt=el.getAttribute('data-dk');document.querySelectorAll('[data-dk]').forEach(function(c){c.setAttribute('aria-pressed',c.getAttribute('data-dk')===selDebt);});var dwf=document.getElementById('dwalField');if(dwf)dwf.innerHTML=dWalField();return;}
   if(el.hasAttribute('data-m')){var nd=new Date(mRef.y,mRef.m+(+el.getAttribute('data-m')),1);mRef={y:nd.getFullYear(),m:nd.getMonth()};openDay=null;render(false);return;}
   var act=el.getAttribute('data-act'),id=el.getAttribute('data-id');
   if(act==='del'){
@@ -1730,12 +1776,11 @@ document.addEventListener('submit',function(ev){
     if(fq!=='w'&&!(day>=1&&day<=31)){fail('fixErr','মাসিক খরচের তারিখ ১ থেকে ৩১-এর মধ্যে হতে হবে।','fday');return;}
     if(ftot<0||fdn<0||(ftot>0&&fdn>=ftot)){fail('fixErr','আগে দেওয়া কিস্তির সংখ্যা মোট কিস্তির চেয়ে কম হতে হবে।','fdone');return;}
     var n=new Date(),startM=day<n.getDate()?monthKey(n.getFullYear(),n.getMonth()+1):monthKey(n.getFullYear(),n.getMonth());
-    setWal(val('fwal'));
-    var fo={id:uid(),name:name,amount:a,day:day>=1?day:1,cat:val('fcat')||'other',wallet:lastWal,active:true,start:startM};
+    var fo={id:uid(),name:name,amount:a,day:day>=1?day:1,cat:val('fcat')||'other',wallet:val('fwal')||'auto',active:true,start:startM};
     if(fq==='w'){fo.wd=+val('fwd');fo.startD=todayKey();}
     if(ftot>0){fo.total=ftot;fo.done0=fdn;}
     S.fixed.push(fo);
-    save();render(false);showToast('নির্ধারিত খরচ যোগ হয়েছে');
+    save();render(false);showToast('যোগ হয়েছে। আরেকটা যোগ করতে চাইলে ফর্ম ফাঁকা আছে');
   }
   else if(id==='goalForm'){
     var gn=val('gname').trim(),gt=parseAmt(val('gtar'));
@@ -1753,14 +1798,22 @@ document.addEventListener('submit',function(ev){
     var pn=val('dperson').trim();a=parseAmt(val('damt'));
     if(!pn){fail('debtErr','কার সাথে হিসাব, নাম লিখুন।','dperson');return;}
     if(!(a>0)){fail('debtErr','সঠিক টাকার অঙ্ক লিখুন।','damt');return;}
-    S.debts.push({id:uid(),kind:selDebt,person:pn,amount:a,paid:0,note:val('dnote').trim(),date:todayKey()});
-    save();render(false);
+    var nd={id:uid(),kind:selDebt,person:pn,amount:a,paid:0,note:val('dnote').trim(),date:todayKey()};
+    var dw=val('dwal')||'none';if(dw!=='none'&&dw!=='auto')setWal(dw);
+    addFlows(nd,nd.date,a,dw,selDebt==='owe'?1:-1);
+    S.debts.push(nd);
+    save();render(false);showToast(dw==='none'?'যোগ হয়েছে':'যোগ হয়েছে, ওয়ালেটেও হিসাব হয়েছে');
   }
   else if(f.classList.contains('debtPay')){
     var did=f.getAttribute('data-id'),di=f.querySelector('input[name=amt]');a=parseAmt(di.value);
     if(!(a>0)){di.focus();showToast('সঠিক টাকার অঙ্ক লিখুন');return;}
-    S.debts.forEach(function(d){if(d.id===did)d.paid=Math.min(d.amount,d.paid+a);});
-    save();render(false);
+    var pw=(f.querySelector('select[name=wal]')||{}).value||'none';
+    S.debts.forEach(function(d){if(d.id===did){
+      var np=Math.min(d.amount,d.paid+a),real=np-d.paid;d.paid=np;
+      if(pw!=='none'&&pw!=='auto')setWal(pw);
+      addFlows(d,todayKey(),real,pw,d.kind==='owe'?-1:1);
+    }});
+    save();render(false);showToast(pw==='none'?'যোগ হয়েছে':(pw==='auto'?'শোধ হয়েছে, মোট ব্যালেন্স থেকে কাটা হয়েছে':'হিসাব ওয়ালেটে মিলিয়ে দেওয়া হয়েছে'));
   }
   else if(id==='limForm'){
     var dv=parseAmt(val('ld')),mv=parseAmt(val('lm'));
