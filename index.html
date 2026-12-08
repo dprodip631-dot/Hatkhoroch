@@ -406,10 +406,27 @@ function payParts(amount){
   if(left>0){if(parts.length)parts[0].a+=left;else parts.push({w:'bank',a:left});}
   return parts;
 }
+function fxDue(f){
+  var tk=todayKey(),n=new Date(),lk,dk=tk;
+  if(isWeekly(f)){var diff=(n.getDay()-(+f.wd)+7)%7;dk=addDays(tk,-diff);lk=f.id+'|'+dk;}
+  else lk=f.id+'|'+monthKey(n.getFullYear(),n.getMonth());
+  return {lk:lk,paid:!!S.fixedLog[lk]};
+}
+function fxPayNow(f,wal){
+  var d=fxDue(f);if(d.paid||fxComplete(f))return false;
+  var tk=todayKey(),parts=(wal==='auto')?payParts(f.amount):[{w:wal,a:f.amount}];
+  S.fixedLog[d.lk]=1;
+  parts.forEach(function(pt){
+    var ex={id:uid(),date:tk,amount:pt.a,cat:f.cat,note:f.name,t:dateToT(tk),wallet:pt.w,fixedId:f.id,auto:true};
+    if(f.sample)ex.sample=true;
+    S.expenses.push(ex);
+  });
+  return true;
+}
 function runFixed(){
   var tk=todayKey(),n=new Date(),ty=n.getFullYear(),tm=n.getMonth(),made=0;
   S.fixed.forEach(function(f){
-    if(!f.active)return;
+    if(!f.active||f.manual)return;
     function mk(dk,lk){
       S.fixedLog[lk]=1;
       var parts=(f.wallet==='auto')?payParts(f.amount):[{w:f.wallet||'bank',a:f.amount}];
@@ -461,6 +478,7 @@ function upcoming(days){
   }
   S.fixed.forEach(function(f){
     if(!fxLive(f))return;
+    if(f.manual&&fxDue(f).paid&&!isWeekly(f))return;
     if(isWeekly(f)){
       var d0=((+f.wd)-t0.getDay()+7)%7;
       if(d0<=days)out.push({kind:'bill',name:f.name,amount:f.amount,diff:d0});
@@ -762,6 +780,7 @@ function openEditOther(kind,id){
       '<div class="two"><div class="field"><label for="edt">তারিখ</label><input class="txt" type="date" id="edt" value="'+o.date+'"></div><div class="field"><label for="ewl">ওয়ালেট</label><select class="txt" id="ewl">'+walOpts(o.wallet||'cash')+'</select></div></div>'+editTail();
   }else if(kind==='fix'){
     h='<h2>নির্ধারিত খরচ সম্পাদনা</h2><div class="field"><label for="efn">নাম</label><input class="txt" id="efn" maxlength="40" value="'+esc(o.name)+'"></div>'+
+      '<div class="field"><label for="efmode">টাকা কাটার নিয়ম</label><select class="txt" id="efmode"><option value="manual"'+(o.manual?' selected':'')+'>নিজে "দিলাম" চাপলে কাটবে</option><option value="auto"'+(o.manual?'':' selected')+'>তারিখ এলে নিজে থেকে কাটবে</option></select></div>'+
       '<div class="amtrow"><span>৳</span><input id="eamt" inputmode="decimal" value="'+nfPlain.format(o.amount)+'" aria-label="টাকা"></div>'+
       (isWeekly(o)?'<div class="field"><label for="efwd">কোন বার</label>'+wdSelect('efwd',+o.wd)+'</div>':'<div class="field"><label for="efday">মাসের কত তারিখে</label><input class="txt" id="efday" inputmode="numeric" value="'+nfPlain.format(o.day)+'"></div>')+
       '<div class="two"><div class="field"><label for="ecat">খাত</label><select class="txt" id="ecat">'+allCats().map(function(c){return '<option value="'+c.id+'"'+(c.id===o.cat?' selected':'')+'>'+c.n+'</option>';}).join('')+'</select></div>'+
@@ -796,6 +815,7 @@ function submitEditOther(){
     if(tt<0||dn<0||(tt>0&&dn>=tt)){fail('editErr','আগে দেওয়া কিস্তি মোট কিস্তির চেয়ে কম হতে হবে।','efdone');return;}
     if(isWeekly(o)){o.wd=+val('efwd');}
     else{var dy=parseInt(toEn(val('efday')),10);if(!(dy>=1&&dy<=31)){fail('editErr','তারিখ ১ থেকে ৩১-এর মধ্যে হতে হবে।','efday');return;}o.day=dy;}
+    if(val('efmode')==='auto'){delete o.manual;if(!isWeekly(o)){var nn=new Date();o.start=monthKey(nn.getFullYear(),nn.getMonth()+(o.day<nn.getDate()?1:0));}else o.startD=todayKey();}else o.manual=true;
     o.name=nm;o.amount=a;o.cat=val('ecat')||o.cat;o.wallet=val('ewl')||o.wallet;
     if(tt>0){o.total=tt;o.done0=dn;}else{delete o.total;delete o.done0;}
   }else{
@@ -1236,7 +1256,7 @@ function vMore(){
 function fxInfo(f){
   var t='';
   if(isWeekly(f))t='প্রতি '+WDN[+f.wd]+'বার';else t='প্রতি মাসের '+nf.format(f.day)+' তারিখ';
-  return t;
+  return t+(f.manual?' · নিজে চাপলে কাটবে':' · তারিখে নিজে কাটবে');
 }
 function fxProgress(f){
   if(!(+f.total>0))return '';
@@ -1251,14 +1271,22 @@ function fxProgress(f){
   }
   return '<div class="st">কিস্তি '+nf.format(d)+'/'+nf.format(tt)+' দেওয়া হয়েছে, বাকি '+nf.format(rem)+'টি'+end+'</div><div class="bar"><div class="fill" style="width:'+Math.min(100,d/tt*100)+'%"></div></div>';
 }
+function fxPayBox(f){
+  if(!f.manual||!f.active||fxComplete(f))return '';
+  var d=fxDue(f);
+  if(d.paid)return '<div class="st pos">'+(isWeekly(f)?'এ সপ্তাহের':'এ মাসের')+' কিস্তি দেওয়া হয়েছে ✓</div>';
+  var sel=fxWalSelect('',f.wallet||'auto').replace(' id=""','').replace('<select ','<select name="wal" ');
+  return '<form class="fxPay inl" data-id="'+f.id+'" autocomplete="off"><div class="st" style="flex-basis:100%">'+(isWeekly(f)?'এ সপ্তাহের':'এ মাসের')+' কিস্তি এখনো দেওয়া হয়নি</div>'+sel+'<button class="primary" type="submit" style="flex:0 0 auto">আজ দিলাম</button></form>';
+}
 function wdSelect(id,def){return '<select class="txt" id="'+id+'">'+WDN.map(function(n,i){return '<option value="'+i+'"'+(i===def?' selected':'')+'>'+n+'বার</option>';}).join('')+'</select>';}
 function vFixed(){
   var act=S.fixed.filter(fxLive);
   var h=head('নির্ধারিত খরচ',true);
   h+='<section class="hero"><div><div class="lbl">মাসে মোট কিস্তি ও নির্ধারিত খরচ ('+nf.format(act.length)+'টি চালু)</div><div class="big num">'+taka(tot(act.map(fxM)))+'</div></div>'+
-     '<p class="st">তারিখ এলে খরচ নিজে থেকে হিসাবে যোগ হয়ে যায়। এটা ব্যাংক থেকে আসল টাকা কাটে না, শুধু আপনার হিসাবের খাতায় লেখে। সাপ্তাহিক খরচ মাসে গড়ে ৪.৩৩ বার ধরে হিসাব হয়।</p></section>';
+     '<p class="st">যে কিস্তি "নিজে চাপলে কাটবে" ধরনের, সেটা শুধু লেখা থাকে। দেওয়ার দিন "আজ দিলাম" চাপলে তবেই ওয়ালেট থেকে টাকা কাটে। "নিজে কাটবে" ধরনেরটা তারিখ এলে নিজে হিসাবে যোগ হয়। এটা ব্যাংক থেকে আসল টাকা কাটে না, শুধু আপনার হিসাবের খাতায় লেখে। সাপ্তাহিক খরচ মাসে গড়ে ৪.৩৩ বার ধরে হিসাব হয়।</p></section>';
   h+='<form class="card" id="fixForm" autocomplete="off"><h2>নতুন কিস্তি বা নির্ধারিত খরচ যোগ করুন</h2><p class="hint">যতগুলো খুশি যোগ করতে পারবেন: মাসিক ১, ২, ৩… আর সাপ্তাহিকও আলাদা করে। প্রতিটার টাকা, তারিখ বা বার আলাদা হবে। একটা যোগ করার পর ফর্ম ফাঁকা হয়ে যাবে, আরেকটা যোগ করুন।</p>'+
      '<div class="field"><label for="fname">নাম</label><input class="txt" id="fname" maxlength="40" placeholder="যেমন বাসাভাড়া, কিস্তি, সাপ্তাহিক বাজার"></div>'+
+     '<div class="field"><label for="fmode">টাকা কাটার নিয়ম</label><select class="txt" id="fmode"><option value="manual" selected>লিখে রাখব, দেওয়ার দিন নিজে "দিলাম" চাপব</option><option value="auto">তারিখ এলে নিজে থেকে কেটে নিক</option></select></div>'+
      '<div class="two"><div class="field"><label for="famt">টাকা (৳)</label><input class="txt" id="famt" inputmode="decimal" placeholder="০"></div>'+
      '<div class="field"><label for="ffreq">কতবার</label><select class="txt" id="ffreq"><option value="m">প্রতি মাসে</option><option value="w">প্রতি সপ্তাহে</option></select></div></div>'+
      '<div class="two"><div class="field"><label for="fday">মাসিক হলে কত তারিখে</label><input class="txt" id="fday" inputmode="numeric" placeholder="১ থেকে ৩১"></div>'+
@@ -1273,7 +1301,7 @@ function vFixed(){
     function fxRow(f,n){
       var c=catById(f.cat),comp=fxComplete(f);
       return '<li class="row" style="flex-direction:column;align-items:stretch;gap:6px"><div style="display:flex;align-items:center;gap:12px"><span class="dot" style="background:var('+c.v+')"></span><div class="rmain"><div class="rtitle">'+nf.format(n)+'. '+esc(f.name)+'</div><div class="rsub">'+fxInfo(f)+' · '+c.n+' · '+fxWalName(f.wallet||'bank')+(comp?' · শেষ':(f.active?'':' · বন্ধ'))+(f.sample?' · নমুনা':'')+'</div></div>'+
-        '<div class="ramt num">'+taka(f.amount)+'</div></div>'+fxProgress(f)+
+        '<div class="ramt num">'+taka(f.amount)+'</div></div>'+fxProgress(f)+fxPayBox(f)+
         '<div class="inl" style="justify-content:flex-end">'+(comp?'':'<button class="x" data-act="fx-toggle" data-id="'+f.id+'">'+(f.active?'বন্ধ করুন':'চালু করুন')+'</button>')+'<button class="x" data-act="edit-fix" data-id="'+f.id+'">সম্পাদনা</button>'+delBtn('fixed',f.id,f.name)+'</div></li>';
     }
     function grp(t,arr){
@@ -1777,6 +1805,7 @@ document.addEventListener('submit',function(ev){
     if(ftot<0||fdn<0||(ftot>0&&fdn>=ftot)){fail('fixErr','আগে দেওয়া কিস্তির সংখ্যা মোট কিস্তির চেয়ে কম হতে হবে।','fdone');return;}
     var n=new Date(),startM=day<n.getDate()?monthKey(n.getFullYear(),n.getMonth()+1):monthKey(n.getFullYear(),n.getMonth());
     var fo={id:uid(),name:name,amount:a,day:day>=1?day:1,cat:val('fcat')||'other',wallet:val('fwal')||'auto',active:true,start:startM};
+    if(val('fmode')!=='auto')fo.manual=true;
     if(fq==='w'){fo.wd=+val('fwd');fo.startD=todayKey();}
     if(ftot>0){fo.total=ftot;fo.done0=fdn;}
     S.fixed.push(fo);
@@ -1803,6 +1832,14 @@ document.addEventListener('submit',function(ev){
     addFlows(nd,nd.date,a,dw,selDebt==='owe'?1:-1);
     S.debts.push(nd);
     save();render(false);showToast(dw==='none'?'যোগ হয়েছে':'যোগ হয়েছে, ওয়ালেটেও হিসাব হয়েছে');
+  }
+  else if(f.classList.contains('fxPay')){
+    var fid=f.getAttribute('data-id'),fw=(f.querySelector('select[name=wal]')||{}).value||'auto',fx=null;
+    S.fixed.forEach(function(x){if(x.id===fid)fx=x;});
+    if(!fx)return;
+    var snapF=snapshot();
+    if(fw!=='auto')setWal(fw);
+    if(fxPayNow(fx,fw)){save();render(false);showToast('কিস্তি দেওয়া হয়েছে, টাকা কেটে নেওয়া হয়েছে','ফিরিয়ে আনুন',function(){restoreSnap(snapF);});}
   }
   else if(f.classList.contains('debtPay')){
     var did=f.getAttribute('data-id'),di=f.querySelector('input[name=amt]');a=parseAmt(di.value);
